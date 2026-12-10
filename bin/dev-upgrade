@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import shutil
@@ -98,19 +99,36 @@ class Upgrader:
         return proc.stdout.strip()
 
 
+def remove_path(path: Path) -> None:
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+    elif path.is_dir():
+        shutil.rmtree(path)
+
+
 def ensure_symlink(up: Upgrader, target: Path, link_path: Path) -> None:
-    if link_path.is_symlink() and os.readlink(link_path) == str(target):
-        up.info(f"ok {link_path} -> {target}")
-        return
+    # Guard against parent directory aliasing (e.g., ~/.claude/skills ->
+    # ~/.agents/skills) and already-equivalent symlink targets before touching disk.
+    try:
+        if (
+            link_path.name == target.name
+            and link_path.parent.exists()
+            and link_path.parent.resolve() == target.parent.resolve()
+        ) or (
+            (link_path.exists() or link_path.is_symlink())
+            and link_path.resolve() == target.resolve()
+        ):
+            up.info(f"ok {link_path} -> {target}")
+            return
+    except (OSError, RuntimeError):
+        pass
+
     if up.dry_run:
         print(f"  [DRY]  ln -sfn {target} {link_path}")
         return
     try:
         link_path.parent.mkdir(parents=True, exist_ok=True)
-        if link_path.is_symlink() or link_path.is_file():
-            link_path.unlink()
-        elif link_path.is_dir():
-            shutil.rmtree(link_path)
+        remove_path(link_path)
         link_path.symlink_to(target)
         up.info(f"linked {link_path} -> {target}")
     except OSError as exc:
@@ -140,7 +158,7 @@ def scope_rust_anything_skill(skill_md: Path) -> None:
         if not stripped.startswith("description:"):
             continue
         raw_val = stripped[len("description:") :].strip()
-        if raw_val in {">", ">-", "|", "|-"}:
+        if raw_val == "" or raw_val in {">", ">-", ">+", "|", "|-", "|+"}:
             insert_idx = idx + 1
             while insert_idx < end_idx and (
                 lines[insert_idx].startswith((" ", "\t"))
@@ -168,22 +186,32 @@ def scope_rust_anything_skill(skill_md: Path) -> None:
         return
 
 
-def upgrade_kit_repo(up: Upgrader) -> None:
+def load_json_dict(path: Path) -> dict[str, object] | None:
+    try:
+        raw: object = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if isinstance(raw, dict):
+        return cast("dict[str, object]", raw)
+    return None
+
+
+def upgrade_kit_repo(up: Upgrader) -> bool:
     print("=== 1. Agent DevKit Repository ===")
     if not (KIT_ROOT / ".git").exists():
         up.warn(f"not a git checkout ({KIT_ROOT}); skipping git pull")
-        return
+        return False
     if shutil.which("git") is None:
         up.warn("git not found in PATH; skipping git pull")
-        return
+        return False
 
     status = up.capture(["git", "status", "--porcelain"], cwd=KIT_ROOT)
     if status is None:
         up.warn("could not inspect git status; skipping git pull")
-        return
+        return False
     if status:
         up.warn("working tree has local modifications; skipping git pull")
-        return
+        return False
 
     upstream = up.capture(
         ["git", "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
@@ -191,22 +219,39 @@ def upgrade_kit_repo(up: Upgrader) -> None:
     )
     if not upstream:
         up.warn("no upstream tracking branch configured; skipping git pull")
-        return
+        return False
 
-    up.run_cmd("git pull", ["git", "pull", "--ff-only"], cwd=KIT_ROOT)
+    before_head = up.capture(["git", "rev-parse", "HEAD"], cwd=KIT_ROOT)
+    ok = up.run_cmd("git pull", ["git", "pull", "--ff-only"], cwd=KIT_ROOT)
+    if not ok or up.dry_run:
+        return False
+    after_head = up.capture(["git", "rev-parse", "HEAD"], cwd=KIT_ROOT)
+    return bool(before_head and after_head and before_head != after_head)
 
 
 def upgrade_tools(up: Upgrader, home: Path) -> None:
     print("\n=== 2. Host Toolchains & Checkers ===")
 
     if shutil.which("brew") is not None:
-        installed_raw = up.capture(["brew", "list", "--formula"]) or ""
-        installed = set(installed_raw.splitlines())
-        targets = [pkg for pkg in BREW_FORMULAS if pkg in installed]
+        installed = set((up.capture(["brew", "list", "--formula"]) or "").splitlines())
+        pinned = set((up.capture(["brew", "list", "--pinned"]) or "").splitlines())
+        skipped_pinned = [
+            pkg for pkg in BREW_FORMULAS if pkg in installed and pkg in pinned
+        ]
+        if skipped_pinned:
+            up.info(f"skipping pinned Homebrew formula(s): {', '.join(skipped_pinned)}")
+        targets = [
+            pkg for pkg in BREW_FORMULAS if pkg in installed and pkg not in pinned
+        ]
         if targets:
-            up.run_cmd("brew upgrade", ["brew", "upgrade", *targets])
+            brew_env = {**os.environ, "HOMEBREW_NO_ASK": "1"}
+            up.run_cmd(
+                "brew upgrade",
+                ["brew", "upgrade", "--formula", *targets],
+                env=brew_env,
+            )
         else:
-            up.warn("no managed Homebrew formulas found; skipping brew upgrade")
+            up.warn("no unpinned managed Homebrew formulas found; skipping brew")
     else:
         up.info("brew not found (non-Homebrew host); upgrade OS packages manually")
 
@@ -244,7 +289,7 @@ def upgrade_tools(up: Upgrader, home: Path) -> None:
     if shutil.which("cargo-binstall") is not None:
         up.run_cmd(
             "cargo binstall",
-            ["cargo", "binstall", "-y", *CARGO_BINS],
+            ["cargo", "binstall", "-y", "--continue-on-failure", *CARGO_BINS],
         )
     elif shutil.which("cargo") is not None:
         up.run_cmd("cargo install", ["cargo", "install", "--locked", *CARGO_BINS])
@@ -304,18 +349,15 @@ def upgrade_claude_lsps(up: Upgrader, home: Path) -> None:
         up.info("~/.claude/settings.json not found; skipping Claude LSP plugin update")
         return
 
-    try:
-        raw: object = json.loads(settings_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        up.warn(f"could not read {settings_path}: {exc}")
+    settings = load_json_dict(settings_path)
+    if settings is None:
+        up.warn(f"could not parse {settings_path}; skipping Claude LSP plugin update")
         return
 
     enabled_plugins: dict[str, object] = {}
-    if isinstance(raw, dict):
-        raw_dict = cast("dict[str, object]", raw)
-        plugins_obj = raw_dict.get("enabledPlugins")
-        if isinstance(plugins_obj, dict):
-            enabled_plugins = cast("dict[str, object]", plugins_obj)
+    plugins_obj = settings.get("enabledPlugins")
+    if isinstance(plugins_obj, dict):
+        enabled_plugins = cast("dict[str, object]", plugins_obj)
 
     active_lsps = [
         f"{lsp}@claude-plugins-official"
@@ -326,12 +368,41 @@ def upgrade_claude_lsps(up: Upgrader, home: Path) -> None:
         up.info("no official Claude LSP plugins enabled; skipping")
         return
 
+    plugins_dir = home / ".claude" / "plugins"
+    marketplaces = load_json_dict(plugins_dir / "known_marketplaces.json")
+    if marketplaces is None or "claude-plugins-official" not in marketplaces:
+        up.warn(
+            "marketplace 'claude-plugins-official' not installed locally; "
+            "skipping Claude LSP update"
+        )
+        return
+
+    installed_doc = load_json_dict(plugins_dir / "installed_plugins.json")
+    installed_map: dict[str, object] = {}
+    if installed_doc is not None:
+        inner = installed_doc.get("plugins")
+        if isinstance(inner, dict):
+            installed_map = cast("dict[str, object]", inner)
+
+    installed_lsps = [p for p in active_lsps if p in installed_map]
+    missing_lsps = [p for p in active_lsps if p not in installed_map]
+    for missing in missing_lsps:
+        up.warn(
+            f"{missing} enabled in settings.json but not installed locally "
+            f"(run: claude plugin install {missing})"
+        )
+    if not installed_lsps:
+        return
+
     up.run_cmd(
         "claude marketplace update",
         ["claude", "plugin", "marketplace", "update", "claude-plugins-official"],
     )
-    for plugin in active_lsps:
-        up.run_cmd(f"claude update {plugin}", ["claude", "plugin", "update", plugin])
+    for plugin in installed_lsps:
+        up.run_cmd(
+            f"claude update {plugin}",
+            ["claude", "plugin", "update", "-y", plugin],
+        )
 
 
 def upgrade_rust_anything_skill(up: Upgrader, canonical_root: Path) -> None:
@@ -370,21 +441,29 @@ def upgrade_rust_anything_skill(up: Upgrader, canonical_root: Path) -> None:
         scope_rust_anything_skill(extracted / "SKILL.md")
         canonical_root.mkdir(parents=True, exist_ok=True)
         staging = canonical_root / ".rust-anything.staging"
+        backup = canonical_root / ".rust-anything.old"
         dest = canonical_root / "rust-anything"
+        moved_old = False
         try:
-            if staging.exists() or staging.is_symlink():
-                if staging.is_dir() and not staging.is_symlink():
-                    shutil.rmtree(staging)
-                else:
-                    staging.unlink()
+            remove_path(staging)
+            remove_path(backup)
             shutil.copytree(extracted, staging)
-            if dest.is_symlink() or dest.is_file():
-                dest.unlink()
-            elif dest.is_dir():
-                shutil.rmtree(dest)
+            if dest.exists() or dest.is_symlink():
+                dest.rename(backup)
+                moved_old = True
             staging.rename(dest)
+            if moved_old:
+                remove_path(backup)
             up.info(f"updated {dest} (dev-bootstrap scope preserved)")
         except OSError as exc:
+            if (
+                moved_old
+                and not dest.exists()
+                and not dest.is_symlink()
+                and (backup.exists() or backup.is_symlink())
+            ):
+                with contextlib.suppress(OSError):
+                    backup.rename(dest)
             up.fail("rust-anything skill install", str(exc))
 
 
@@ -473,7 +552,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    args = build_parser().parse_args(raw_argv)
     skills_only = bool(args.skills_only)
     tools_only = bool(args.tools_only)
     skip_pull = bool(args.skip_pull)
@@ -484,7 +564,18 @@ def main(argv: list[str] | None = None) -> int:
     up = Upgrader(dry_run=dry_run)
 
     if not tools_only and not skip_pull:
-        upgrade_kit_repo(up)
+        updated_repo = upgrade_kit_repo(up)
+        if updated_repo:
+            up.info("Agent DevKit updated; re-executing updated dev-upgrade...")
+            os.execv(
+                sys.executable,
+                [
+                    sys.executable,
+                    str(KIT_ROOT / "bin" / "dev-upgrade"),
+                    "--skip-pull",
+                    *raw_argv,
+                ],
+            )
     if not skills_only:
         upgrade_tools(up, home)
     if not tools_only:

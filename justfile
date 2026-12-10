@@ -162,30 +162,51 @@ test-templates:
   fi
   test ! -e "${tmp}/bad-flag"
 
-  printf '\n=== [8/8] dev-upgrade (dry-run + isolated synthetic HOME skills upgrade) ===\n'
+  printf '\n=== [8/8] dev-upgrade (dry-run, isolated HOME, parent-symlink safety, mock rust-anything) ===\n'
   ./bin/dev-upgrade --dry-run --skip-pull --no-doctor >/dev/null
   ./bin/dev-upgrade --skills-only --dry-run --skip-pull --no-doctor >/dev/null
   ./bin/dev-upgrade --tools-only --dry-run --no-doctor >/dev/null
   syn_home="${tmp}/upgrade-home"
   mkdir -p "${syn_home}/.claude"
-  HOME="${syn_home}" CARGO_HOME="${CARGO_HOME:-${HOME}/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-${HOME}/.rustup}" \
+  extra_path="${PATH}"
+  if ! command -v rust-anything >/dev/null 2>&1; then
+    mkdir -p "${tmp}/mock-bin"
+    cat >"${tmp}/mock-bin/rust-anything" <<'EOF'
+  #!/usr/bin/env bash
+  set -euo pipefail
+  mkdir -p "${HOME}/.claude/skills/rust-anything"
+  printf -- '---\nname: rust-anything\ndescription: >-\n  Port non-Rust code to Rust.\n---\n# mock\n' >"${HOME}/.claude/skills/rust-anything/SKILL.md"
+  EOF
+    chmod +x "${tmp}/mock-bin/rust-anything"
+    extra_path="${tmp}/mock-bin:${PATH}"
+  fi
+  PATH="${extra_path}" HOME="${syn_home}" CARGO_HOME="${CARGO_HOME:-${HOME}/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-${HOME}/.rustup}" \
     ./bin/dev-upgrade --skills-only --skip-pull --no-doctor
   test -L "${syn_home}/.local/bin/dev-init"
   test -L "${syn_home}/.local/bin/dev-doctor"
   test -L "${syn_home}/.local/bin/dev-upgrade"
   test -L "${syn_home}/.agents/skills/dev-bootstrap"
   test -r "${syn_home}/.agents/skills/ohmyrust/SKILL.md"
+  test -r "${syn_home}/.agents/skills/rust-anything/SKILL.md"
+  grep -q 'dev-bootstrap' "${syn_home}/.agents/skills/rust-anything/SKILL.md"
   test -L "${syn_home}/.claude/skills/dev-bootstrap"
   test -L "${syn_home}/.claude/skills/ohmyrust"
+  test -L "${syn_home}/.claude/skills/rust-anything"
   # Verify rust-anything sandboxed extraction leaves real/synthetic ~/.claude.json untouched (zero MCP injection)
   test ! -e "${syn_home}/.claude.json"
-  if command -v rust-anything >/dev/null 2>&1; then
-    test -r "${syn_home}/.agents/skills/rust-anything/SKILL.md"
-    grep -q 'dev-bootstrap' "${syn_home}/.agents/skills/rust-anything/SKILL.md"
-    test -L "${syn_home}/.claude/skills/rust-anything"
-  fi
   test ! -e "${syn_home}/.codex"
   test ! -e "${syn_home}/.gemini"
+  # Verify parent-dir symlink (~/.claude/skills -> ~/.agents/skills) never destroys canonical skills or creates ELOOP
+  alias_home="${tmp}/alias-home"
+  mkdir -p "${alias_home}/.agents/skills" "${alias_home}/.claude"
+  ln -s "${alias_home}/.agents/skills" "${alias_home}/.claude/skills"
+  PATH="${extra_path}" HOME="${alias_home}" CARGO_HOME="${CARGO_HOME:-${HOME}/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-${HOME}/.rustup}" \
+    ./bin/dev-upgrade --skills-only --skip-pull --no-doctor
+  test -d "${alias_home}/.agents/skills/ohmyrust"
+  test ! -L "${alias_home}/.agents/skills/ohmyrust"
+  test -r "${alias_home}/.agents/skills/ohmyrust/SKILL.md"
+  test -r "${alias_home}/.agents/skills/rust-anything/SKILL.md"
+  test -r "${alias_home}/.claude/skills/dev-bootstrap/SKILL.md"
 
   printf '\nALL 8 TEMPLATE & CLI REGRESSION SUITES PASSED.\n'
 
