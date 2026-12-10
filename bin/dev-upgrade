@@ -1,0 +1,514 @@
+#!/usr/bin/env python3
+# pyright: strict
+"""One-command upgrader for Agent DevKit skills, symlinks, and host toolchains."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import cast
+
+KIT_ROOT = Path(__file__).resolve().parent.parent
+SKILLS = ("ohmyrust", "rust-anything", "dev-bootstrap")
+CLAUDE_LSPS = ("rust-analyzer-lsp", "gopls-lsp", "pyright-lsp", "typescript-lsp")
+BREW_FORMULAS = (
+    "just",
+    "pkgconf",
+    "go",
+    "uv",
+    "node",
+    "pnpm",
+    "golangci-lint",
+    "shellcheck",
+    "shfmt",
+    "biome",
+    "ripgrep",
+    "jq",
+    "gh",
+)
+CARGO_BINS = (
+    "ohmyrust",
+    "rust-anything",
+    "cargo-nextest",
+    "cargo-deny",
+    "cargo-machete",
+    "cargo-audit",
+    "cargo-gc",
+)
+RUST_ANYTHING_SCOPE_NOTE = (
+    "(for brand-new Rust projects, prefer `dev-bootstrap` / `dev-init rust` "
+    "unless the user explicitly asks for `rust-anything new`)"
+)
+
+
+class Upgrader:
+    def __init__(self, *, dry_run: bool) -> None:
+        self.dry_run = dry_run
+        self.failures: list[str] = []
+
+    def info(self, msg: str) -> None:
+        print(f"  [INFO] {msg}")
+
+    def warn(self, msg: str) -> None:
+        print(f"  [WARN] {msg}")
+
+    def fail(self, step: str, detail: str) -> None:
+        print(f"  [FAIL] {step}: {detail}", file=sys.stderr)
+        self.failures.append(step)
+
+    def run_cmd(
+        self,
+        step: str,
+        argv: list[str],
+        *,
+        cwd: Path | None = None,
+        env: dict[str, str] | None = None,
+    ) -> bool:
+        cmd_str = " ".join(argv)
+        if self.dry_run:
+            prefix = f"(cwd={cwd}) " if cwd is not None else ""
+            print(f"  [DRY]  {prefix}{cmd_str}")
+            return True
+        print(f"  [RUN]  {cmd_str}")
+        try:
+            proc = subprocess.run(argv, cwd=cwd, env=env, check=False)
+        except OSError as exc:
+            self.fail(step, str(exc))
+            return False
+        if proc.returncode != 0:
+            self.fail(step, f"exited with code {proc.returncode}")
+            return False
+        return True
+
+    def capture(self, argv: list[str], *, cwd: Path | None = None) -> str | None:
+        try:
+            proc = subprocess.run(
+                argv, cwd=cwd, capture_output=True, text=True, check=False
+            )
+        except OSError:
+            return None
+        if proc.returncode != 0:
+            return None
+        return proc.stdout.strip()
+
+
+def ensure_symlink(up: Upgrader, target: Path, link_path: Path) -> None:
+    if link_path.is_symlink() and os.readlink(link_path) == str(target):
+        up.info(f"ok {link_path} -> {target}")
+        return
+    if up.dry_run:
+        print(f"  [DRY]  ln -sfn {target} {link_path}")
+        return
+    try:
+        link_path.parent.mkdir(parents=True, exist_ok=True)
+        if link_path.is_symlink() or link_path.is_file():
+            link_path.unlink()
+        elif link_path.is_dir():
+            shutil.rmtree(link_path)
+        link_path.symlink_to(target)
+        up.info(f"linked {link_path} -> {target}")
+    except OSError as exc:
+        up.fail(f"symlink {link_path}", str(exc))
+
+
+def scope_rust_anything_skill(skill_md: Path) -> None:
+    text = skill_md.read_text(encoding="utf-8")
+    lines = text.splitlines(keepends=True)
+    if not lines or lines[0].strip() != "---":
+        return
+
+    end_idx: int | None = None
+    for idx in range(1, len(lines)):
+        if lines[idx].strip() == "---":
+            end_idx = idx
+            break
+    if end_idx is None:
+        return
+
+    frontmatter = "".join(lines[1:end_idx])
+    if "dev-bootstrap" in frontmatter:
+        return
+
+    for idx in range(1, end_idx):
+        stripped = lines[idx].lstrip()
+        if not stripped.startswith("description:"):
+            continue
+        raw_val = stripped[len("description:") :].strip()
+        if raw_val in {">", ">-", "|", "|-"}:
+            insert_idx = idx + 1
+            while insert_idx < end_idx and (
+                lines[insert_idx].startswith((" ", "\t"))
+                or not lines[insert_idx].strip()
+            ):
+                insert_idx += 1
+            while insert_idx > idx + 1 and not lines[insert_idx - 1].strip():
+                insert_idx -= 1
+            indent = "  "
+            if insert_idx > idx + 1:
+                prev = lines[insert_idx - 1]
+                indent = prev[: len(prev) - len(prev.lstrip())] or "  "
+            lines.insert(insert_idx, f"{indent}{RUST_ANYTHING_SCOPE_NOTE}.\n")
+        else:
+            newline = "\n" if lines[idx].endswith("\n") else ""
+            body = lines[idx].rstrip("\r\n")
+            if body.endswith(('"', "'")):
+                quote = body[-1]
+                inner = body[:-1].rstrip().rstrip(".")
+                lines[idx] = f"{inner} {RUST_ANYTHING_SCOPE_NOTE}.{quote}{newline}"
+            else:
+                inner = body.rstrip().rstrip(".")
+                lines[idx] = f"{inner} {RUST_ANYTHING_SCOPE_NOTE}.{newline}"
+        skill_md.write_text("".join(lines), encoding="utf-8")
+        return
+
+
+def upgrade_kit_repo(up: Upgrader) -> None:
+    print("=== 1. Agent DevKit Repository ===")
+    if not (KIT_ROOT / ".git").exists():
+        up.warn(f"not a git checkout ({KIT_ROOT}); skipping git pull")
+        return
+    if shutil.which("git") is None:
+        up.warn("git not found in PATH; skipping git pull")
+        return
+
+    status = up.capture(["git", "status", "--porcelain"], cwd=KIT_ROOT)
+    if status is None:
+        up.warn("could not inspect git status; skipping git pull")
+        return
+    if status:
+        up.warn("working tree has local modifications; skipping git pull")
+        return
+
+    upstream = up.capture(
+        ["git", "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
+        cwd=KIT_ROOT,
+    )
+    if not upstream:
+        up.warn("no upstream tracking branch configured; skipping git pull")
+        return
+
+    up.run_cmd("git pull", ["git", "pull", "--ff-only"], cwd=KIT_ROOT)
+
+
+def upgrade_tools(up: Upgrader, home: Path) -> None:
+    print("\n=== 2. Host Toolchains & Checkers ===")
+
+    if shutil.which("brew") is not None:
+        installed_raw = up.capture(["brew", "list", "--formula"]) or ""
+        installed = set(installed_raw.splitlines())
+        targets = [pkg for pkg in BREW_FORMULAS if pkg in installed]
+        if targets:
+            up.run_cmd("brew upgrade", ["brew", "upgrade", *targets])
+        else:
+            up.warn("no managed Homebrew formulas found; skipping brew upgrade")
+    else:
+        up.info("brew not found (non-Homebrew host); upgrade OS packages manually")
+
+    if shutil.which("rustup") is not None:
+        up.run_cmd("rustup update", ["rustup", "update", "stable", "nightly"])
+        up.run_cmd(
+            "rustup stable components",
+            [
+                "rustup",
+                "component",
+                "add",
+                "--toolchain",
+                "stable",
+                "clippy",
+                "rustfmt",
+                "rust-src",
+                "rust-analyzer",
+            ],
+        )
+        up.run_cmd(
+            "rustup nightly components",
+            [
+                "rustup",
+                "component",
+                "add",
+                "--toolchain",
+                "nightly",
+                "miri",
+                "rust-src",
+            ],
+        )
+    else:
+        up.warn("rustup not found; skipping Rust toolchain update")
+
+    if shutil.which("cargo-binstall") is not None:
+        up.run_cmd(
+            "cargo binstall",
+            ["cargo", "binstall", "-y", *CARGO_BINS],
+        )
+    elif shutil.which("cargo") is not None:
+        up.run_cmd("cargo install", ["cargo", "install", "--locked", *CARGO_BINS])
+    else:
+        up.warn("cargo not found; skipping Rust CLI binaries")
+
+    if shutil.which("go") is not None:
+        up.run_cmd(
+            "gopls",
+            ["go", "install", "golang.org/x/tools/gopls@latest"],
+        )
+        up.run_cmd(
+            "govulncheck",
+            ["go", "install", "golang.org/x/vuln/cmd/govulncheck@latest"],
+        )
+    else:
+        up.warn("go not found; skipping Go tools")
+
+    if shutil.which("uv") is not None:
+        uv_tools_raw = up.capture(["uv", "tool", "list"]) or ""
+        uv_tools = {
+            line.split()[0]
+            for line in uv_tools_raw.splitlines()
+            if line.strip() and not line.startswith(("-", " "))
+        }
+        for tool in ("ruff", "pyright"):
+            if tool in uv_tools:
+                up.run_cmd(f"uv tool {tool}", ["uv", "tool", "upgrade", tool])
+            else:
+                up.info(f"{tool} not installed via uv tool; skipping uv tool upgrade")
+    else:
+        up.warn("uv not found; skipping ruff/pyright upgrade")
+
+    if shutil.which("npm") is not None:
+        up.run_cmd(
+            "npm typescript tools",
+            [
+                "npm",
+                "install",
+                "-g",
+                "typescript@latest",
+                "typescript-language-server@latest",
+            ],
+        )
+    else:
+        up.warn("npm not found; skipping TypeScript global tools")
+
+    upgrade_claude_lsps(up, home)
+
+
+def upgrade_claude_lsps(up: Upgrader, home: Path) -> None:
+    if shutil.which("claude") is None:
+        up.info("claude CLI not found; skipping Claude LSP plugin update")
+        return
+    settings_path = home / ".claude" / "settings.json"
+    if not settings_path.is_file():
+        up.info("~/.claude/settings.json not found; skipping Claude LSP plugin update")
+        return
+
+    try:
+        raw: object = json.loads(settings_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        up.warn(f"could not read {settings_path}: {exc}")
+        return
+
+    enabled_plugins: dict[str, object] = {}
+    if isinstance(raw, dict):
+        raw_dict = cast("dict[str, object]", raw)
+        plugins_obj = raw_dict.get("enabledPlugins")
+        if isinstance(plugins_obj, dict):
+            enabled_plugins = cast("dict[str, object]", plugins_obj)
+
+    active_lsps = [
+        f"{lsp}@claude-plugins-official"
+        for lsp in CLAUDE_LSPS
+        if enabled_plugins.get(f"{lsp}@claude-plugins-official") is True
+    ]
+    if not active_lsps:
+        up.info("no official Claude LSP plugins enabled; skipping")
+        return
+
+    up.run_cmd(
+        "claude marketplace update",
+        ["claude", "plugin", "marketplace", "update", "claude-plugins-official"],
+    )
+    for plugin in active_lsps:
+        up.run_cmd(f"claude update {plugin}", ["claude", "plugin", "update", plugin])
+
+
+def upgrade_rust_anything_skill(up: Upgrader, canonical_root: Path) -> None:
+    if shutil.which("rust-anything") is None:
+        up.warn("rust-anything not found; skipping rust-anything skill refresh")
+        return
+
+    if up.dry_run:
+        print(
+            "  [DRY]  extract rust-anything skill in isolated HOME -> "
+            f"{canonical_root / 'rust-anything'} (preserving dev-bootstrap scope)"
+        )
+        return
+
+    with tempfile.TemporaryDirectory(prefix="dev-upgrade-ra-") as tmp_str:
+        tmp_home = Path(tmp_str)
+        (tmp_home / ".claude").mkdir(parents=True, exist_ok=True)
+        env = dict(os.environ)
+        env["HOME"] = str(tmp_home)
+        ok = up.run_cmd(
+            "rust-anything skill extract",
+            ["rust-anything", "setup", "--agent", "claude", "--no-backup"],
+            env=env,
+        )
+        if not ok:
+            return
+
+        extracted = tmp_home / ".claude" / "skills" / "rust-anything"
+        if not (extracted / "SKILL.md").is_file():
+            up.fail(
+                "rust-anything skill extract",
+                f"expected SKILL.md not produced in {extracted}",
+            )
+            return
+
+        scope_rust_anything_skill(extracted / "SKILL.md")
+        canonical_root.mkdir(parents=True, exist_ok=True)
+        staging = canonical_root / ".rust-anything.staging"
+        dest = canonical_root / "rust-anything"
+        try:
+            if staging.exists() or staging.is_symlink():
+                if staging.is_dir() and not staging.is_symlink():
+                    shutil.rmtree(staging)
+                else:
+                    staging.unlink()
+            shutil.copytree(extracted, staging)
+            if dest.is_symlink() or dest.is_file():
+                dest.unlink()
+            elif dest.is_dir():
+                shutil.rmtree(dest)
+            staging.rename(dest)
+            up.info(f"updated {dest} (dev-bootstrap scope preserved)")
+        except OSError as exc:
+            up.fail("rust-anything skill install", str(exc))
+
+
+def upgrade_skills_and_links(up: Upgrader, home: Path) -> None:
+    print("\n=== 3. Global Skills & Symlinks ===")
+    local_bin = home / ".local" / "bin"
+    for cli in ("dev-init", "dev-doctor", "dev-upgrade"):
+        ensure_symlink(up, KIT_ROOT / "bin" / cli, local_bin / cli)
+
+    canonical_root = home / ".agents" / "skills"
+    ensure_symlink(
+        up, KIT_ROOT / "skills" / "dev-bootstrap", canonical_root / "dev-bootstrap"
+    )
+
+    if shutil.which("ohmyrust") is not None:
+        up.run_cmd(
+            "ohmyrust skill install",
+            ["ohmyrust", "install", "--target", "agents"],
+        )
+    else:
+        up.warn("ohmyrust not found; skipping ohmyrust skill refresh")
+
+    upgrade_rust_anything_skill(up, canonical_root)
+
+    client_roots = [
+        (home / ".claude", home / ".claude" / "skills", "Claude Code"),
+        (home / ".codex", home / ".codex" / "skills", "Codex"),
+        (home / ".gemini", home / ".gemini" / "config" / "skills", "Antigravity"),
+    ]
+    for client_home, skills_dir, label in client_roots:
+        if not client_home.exists():
+            up.info(f"{label} not installed ({client_home}); skipping skill symlinks")
+            continue
+        for skill in SKILLS:
+            src = canonical_root / skill
+            if not up.dry_run and not (src / "SKILL.md").is_file():
+                up.warn(f"skipping {skills_dir / skill} ({src} missing SKILL.md)")
+                continue
+            ensure_symlink(up, src, skills_dir / skill)
+
+    pi_skills = home / ".pi" / "agent" / "skills"
+    dups = [
+        skill
+        for skill in SKILLS
+        if (pi_skills / skill).exists() or (pi_skills / skill).is_symlink()
+    ]
+    if dups:
+        up.warn(
+            f"~/.pi/agent/skills has duplicate {', '.join(dups)} "
+            "(pi already reads ~/.agents/skills; remove duplicates to avoid warnings)"
+        )
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="dev-upgrade",
+        description="Upgrade Agent DevKit skills, symlinks, and host toolchains.",
+    )
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument(
+        "--skills-only",
+        action="store_true",
+        help="Upgrade Agent DevKit repo, global skills, and client symlinks only",
+    )
+    scope.add_argument(
+        "--tools-only",
+        action="store_true",
+        help="Upgrade host toolchains, linters, LSPs, and Claude plugins only",
+    )
+    parser.add_argument(
+        "--skip-pull",
+        action="store_true",
+        help="Skip git pull --ff-only on the Agent DevKit repository",
+    )
+    parser.add_argument(
+        "--no-doctor",
+        action="store_true",
+        help="Skip running dev-doctor after upgrading",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print upgrade actions without executing or mutating anything",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    skills_only = bool(args.skills_only)
+    tools_only = bool(args.tools_only)
+    skip_pull = bool(args.skip_pull)
+    no_doctor = bool(args.no_doctor)
+    dry_run = bool(args.dry_run)
+
+    home = Path.home()
+    up = Upgrader(dry_run=dry_run)
+
+    if not tools_only and not skip_pull:
+        upgrade_kit_repo(up)
+    if not skills_only:
+        upgrade_tools(up, home)
+    if not tools_only:
+        upgrade_skills_and_links(up, home)
+
+    if not no_doctor:
+        print("\n=== 4. Post-Upgrade Health Check ===")
+        doctor_bin = KIT_ROOT / "bin" / "dev-doctor"
+        up.run_cmd("dev-doctor", [sys.executable, str(doctor_bin)])
+
+    if up.failures:
+        print(
+            f"\nFAIL: {len(up.failures)} upgrade step(s) failed: "
+            + ", ".join(up.failures),
+            file=sys.stderr,
+        )
+        return 1
+
+    if dry_run:
+        print("\nDRY-RUN COMPLETE: no changes were made.")
+    else:
+        print("\nPASS: Agent DevKit skills and components are up to date.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

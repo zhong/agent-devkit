@@ -23,11 +23,12 @@ jobs:
       - name: Lint Python CLIs (Python 3.9 strict) and Bash template
         run: |
           export PATH="$HOME/.local/bin:$PATH"
-          ruff format --check bin/dev-init bin/dev-doctor
-          ruff check --target-version py39 --select E,F,W,I,B,UP,SIM,RUF bin/dev-init bin/dev-doctor
-          pyright --pythonversion 3.9 bin/dev-init bin/dev-doctor
-          uv run --python 3.9 python -m py_compile bin/dev-init bin/dev-doctor
+          ruff format --check bin/dev-init bin/dev-doctor bin/dev-upgrade
+          ruff check --target-version py39 --select E,F,W,I,B,UP,SIM,RUF bin/dev-init bin/dev-doctor bin/dev-upgrade
+          pyright --pythonversion 3.9 bin/dev-init bin/dev-doctor bin/dev-upgrade
+          uv run --python 3.9 python -m py_compile bin/dev-init bin/dev-doctor bin/dev-upgrade
           uv run --python 3.9 python ./bin/dev-init list >/dev/null
+          uv run --python 3.9 python ./bin/dev-upgrade --dry-run --skip-pull --no-doctor >/dev/null
           shfmt -i 2 -ci -bn -d templates/bash/scripts/example.sh
           shellcheck -x templates/bash/scripts/example.sh
 

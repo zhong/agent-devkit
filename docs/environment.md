@@ -84,6 +84,7 @@ Supported clients: **Claude Code**, **Antigravity CLI**, **Codex**, and **`pi`**
    mkdir -p ~/.local/bin ~/.agents/skills
    ln -sfn "$PWD/bin/dev-init" ~/.local/bin/dev-init
    ln -sfn "$PWD/bin/dev-doctor" ~/.local/bin/dev-doctor
+   ln -sfn "$PWD/bin/dev-upgrade" ~/.local/bin/dev-upgrade
    ln -sfn "$PWD/skills/dev-bootstrap" ~/.agents/skills/dev-bootstrap
 
    # Link into whichever agent clients you use (omit any you don't have installed)
@@ -113,8 +114,11 @@ Then from macOS (or another machine) inside any `rust-formal` project:
 ANNEAL_SSH_HOST=user@x86-host just verify-formal-remote
 ```
 
-## 5. Verify Everything
+## 5. Verify & Keep Up to Date
 
 ```sh
-dev-doctor
+dev-doctor                   # Verify all tools, LSP plugins & global skills
+dev-upgrade                  # One-command upgrade for skills, symlinks & host components
+dev-upgrade --skills-only    # Fast upgrade for Agent DevKit + skills + symlinks only
+dev-upgrade --dry-run        # Preview upgrade commands without changing anything
 ```

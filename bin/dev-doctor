@@ -166,7 +166,15 @@ def main() -> int:
     doc = Doctor()
 
     print("=== Core & Entrypoints ===")
-    for cmd in ("just", "dev-init", "dev-doctor", "rg", "jq", "pkg-config"):
+    for cmd in (
+        "just",
+        "dev-init",
+        "dev-doctor",
+        "dev-upgrade",
+        "rg",
+        "jq",
+        "pkg-config",
+    ):
         doc.check_cmd(cmd, cmd)
 
     print("\n=== Rust ===")

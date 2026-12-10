@@ -33,10 +33,11 @@
 ├── AGENTS.md                  # Rules for maintaining this kit
 ├── assets/
 │   └── icon.svg               # Vector logo
-├── justfile                   # Root gate: just doctor / lint / test-templates / gate
+├── justfile                   # Root gate: just doctor / upgrade / lint / test-templates / gate
 ├── bin/
 │   ├── dev-init               # Zero-dep Python 3.9+ greenfield scaffolder (~/.local/bin/dev-init)
-│   └── dev-doctor             # Zero-dep Python 3.9+ host & skill health check (~/.local/bin/dev-doctor)
+│   ├── dev-doctor             # Zero-dep Python 3.9+ host & skill health check (~/.local/bin/dev-doctor)
+│   └── dev-upgrade            # Zero-dep Python 3.9+ one-command upgrader (~/.local/bin/dev-upgrade)
 ├── skills/
 │   └── dev-bootstrap/         # Global bootstrap/retrofit skill source (~/.agents/skills/dev-bootstrap)
 ├── docs/
@@ -59,6 +60,7 @@
 mkdir -p ~/.local/bin ~/.agents/skills
 ln -sfn "$PWD/bin/dev-init" ~/.local/bin/dev-init
 ln -sfn "$PWD/bin/dev-doctor" ~/.local/bin/dev-doctor
+ln -sfn "$PWD/bin/dev-upgrade" ~/.local/bin/dev-upgrade
 ln -sfn "$PWD/skills/dev-bootstrap" ~/.agents/skills/dev-bootstrap
 dev-doctor
 ```
@@ -91,6 +93,9 @@ dev-doctor
 
 ```bash
 dev-doctor                                     # Verify host tools, LSPs & active agent skills
+dev-upgrade                                    # Upgrade Agent DevKit, all skills, symlinks & toolchains
+dev-upgrade --skills-only                      # Fast upgrade: git pull + skills + client symlinks only
+dev-upgrade --dry-run                          # Preview all upgrade actions without making changes
 dev-init list                                  # List available templates
 dev-init templates-path                        # Print canonical templates directory path
 dev-init rust ~/projects/my-cli                # Standard Rust CLI with ohmyrust + cargo audit

@@ -7,6 +7,7 @@ multi-language AI Agent development kit across **Rust, Go, Python, TypeScript, a
 
 - `bin/dev-init`: Zero-dependency Python 3.9+ greenfield project scaffolder (`~/.local/bin/dev-init`).
 - `bin/dev-doctor`: Zero-dependency Python 3.9+ host toolchain, LSP & skill health checker (`~/.local/bin/dev-doctor`).
+- `bin/dev-upgrade`: Zero-dependency Python 3.9+ one-command upgrader for skills, symlinks & host components (`~/.local/bin/dev-upgrade`).
 - `skills/dev-bootstrap/`: Single global bootstrap/retrofit Agent skill (`~/.agents/skills/dev-bootstrap`).
 - `templates/`: Self-contained language templates (`rust`, `rust-formal`, `go`, `python`, `typescript`, `bash`).
 - `docs/environment.md`: Reproducible setup guide for a fresh machine.
@@ -21,6 +22,7 @@ multi-language AI Agent development kit across **Rust, Go, Python, TypeScript, a
 ## Standard Commands
 
 - Check host toolchain & skills: `just doctor`
+- Upgrade skills, symlinks & host components: `just upgrade` (supports `--skills-only`, `--tools-only`, `--dry-run`)
 - Format & lint repo CLIs/scripts: `just fmt` / `just lint`
 - Run full template regression suite: `just test-templates`
 - Full pre-completion gate: `just gate`

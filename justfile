@@ -7,16 +7,20 @@ default:
 doctor:
   ./bin/dev-doctor
 
+# One-command upgrade for Agent DevKit skills, symlinks, and host toolchains
+upgrade *args:
+  ./bin/dev-upgrade {{args}}
+
 # Format kit Python CLIs and shell template
 fmt:
-  ruff format bin/dev-init bin/dev-doctor
+  ruff format bin/dev-init bin/dev-doctor bin/dev-upgrade
   shfmt -i 2 -ci -bn -w templates/bash/scripts/example.sh
 
 # Strictly lint & typecheck kit CLIs (Python 3.9 strict) and shell template
 lint:
-  ruff format --check bin/dev-init bin/dev-doctor
-  ruff check --target-version py39 --select E,F,W,I,B,UP,SIM,RUF bin/dev-init bin/dev-doctor
-  pyright --pythonversion 3.9 bin/dev-init bin/dev-doctor
+  ruff format --check bin/dev-init bin/dev-doctor bin/dev-upgrade
+  ruff check --target-version py39 --select E,F,W,I,B,UP,SIM,RUF bin/dev-init bin/dev-doctor bin/dev-upgrade
+  pyright --pythonversion 3.9 bin/dev-init bin/dev-doctor bin/dev-upgrade
   shfmt -i 2 -ci -bn -d templates/bash/scripts/example.sh
   shellcheck -x templates/bash/scripts/example.sh
 
@@ -28,7 +32,7 @@ test-templates:
   trap 'rm -rf "${tmp}"' EXIT
   kit_root="$(pwd -P)"
 
-  printf '\n=== [1/7] bash (recursive + extensionless shebang + empty scripts/ + fail-closed) ===\n'
+  printf '\n=== [1/8] bash (recursive + extensionless shebang + empty scripts/ + fail-closed) ===\n'
   ./bin/dev-init bash "${tmp}/demo-sh"
   mkdir -p "${tmp}/demo-sh/scripts/sub"
   printf '#!/usr/bin/env bash\nset -euo pipefail\nprintf "ok\\n"\n' >"${tmp}/demo-sh/scripts/sub/helper.sh"
@@ -55,11 +59,11 @@ test-templates:
     exit 1
   fi
 
-  printf '\n=== [2/7] go (fmt + check + race + vuln) ===\n'
+  printf '\n=== [2/8] go (fmt + check + race + vuln) ===\n'
   ./bin/dev-init go "${tmp}/demo-go"
   (cd "${tmp}/demo-go" && just fmt && just gate)
 
-  printf '\n=== [3/7] python (digit prefix + keyword + stdlib collision + pytest collision) ===\n'
+  printf '\n=== [3/8] python (digit prefix + keyword + stdlib collision + pytest collision) ===\n'
   ./bin/dev-init python "${tmp}/2026-demo-py"
   test -d "${tmp}/2026-demo-py/src/pkg_2026_demo_py"
   (cd "${tmp}/2026-demo-py" && just gate)
@@ -79,7 +83,7 @@ test-templates:
   test -d "${tmp}/pluggy/src/pluggy_app"
   (cd "${tmp}/pluggy" && just gate)
 
-  printf '\n=== [4/7] typescript (nested test + negative Biome check) ===\n'
+  printf '\n=== [4/8] typescript (nested test + negative Biome check) ===\n'
   ./bin/dev-init ts "${tmp}/demo-ts"
   mkdir -p "${tmp}/demo-ts/src/nested"
   cat >"${tmp}/demo-ts/src/nested/sub.test.ts" <<'EOF'
@@ -105,7 +109,7 @@ test-templates:
   fi
   rm -f "${tmp}/demo-ts/src/bad.ts"
 
-  printf '\n=== [5/7] rust (custom --name + digit prefix + keyword + cargo audit) ===\n'
+  printf '\n=== [5/8] rust (custom --name + digit prefix + keyword + cargo audit) ===\n'
   ./bin/dev-init rust "${tmp}/demo-rs-dir" --name custom-cli
   (cd "${tmp}/demo-rs-dir" && grep -q '^name = "custom-cli"' Cargo.toml && just gate)
   ./bin/dev-init rust "${tmp}/2026-cli"
@@ -113,11 +117,11 @@ test-templates:
   ./bin/dev-init rust "${tmp}/self"
   (cd "${tmp}/self" && grep -q '^name = "app-self"' Cargo.toml && just gate)
 
-  printf '\n=== [6/7] rust-formal (custom --name + gate with audit + miri) ===\n'
+  printf '\n=== [6/8] rust-formal (custom --name + gate with audit + miri) ===\n'
   ./bin/dev-init rust-formal "${tmp}/demo-rs-formal" --name formal-app
   (cd "${tmp}/demo-rs-formal" && grep -q '^name = "formal-app"' crates/app/Cargo.toml && just gate && just miri)
 
-  printf '\n=== [7/7] dev-init CLI guardrails (".", symlink name, empty, loop, kit-dir, bad args) ===\n'
+  printf '\n=== [7/8] dev-init CLI guardrails (".", symlink name, empty, loop, kit-dir, bad args) ===\n'
   ./bin/dev-init list >/dev/null
   test "$(./bin/dev-init templates-path)" = "${kit_root}/templates"
   mkdir -p "${tmp}/inplace-go"
@@ -158,7 +162,32 @@ test-templates:
   fi
   test ! -e "${tmp}/bad-flag"
 
-  printf '\nALL 7 TEMPLATE & CLI REGRESSION SUITES PASSED.\n'
+  printf '\n=== [8/8] dev-upgrade (dry-run + isolated synthetic HOME skills upgrade) ===\n'
+  ./bin/dev-upgrade --dry-run --skip-pull --no-doctor >/dev/null
+  ./bin/dev-upgrade --skills-only --dry-run --skip-pull --no-doctor >/dev/null
+  ./bin/dev-upgrade --tools-only --dry-run --no-doctor >/dev/null
+  syn_home="${tmp}/upgrade-home"
+  mkdir -p "${syn_home}/.claude"
+  HOME="${syn_home}" CARGO_HOME="${CARGO_HOME:-${HOME}/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-${HOME}/.rustup}" \
+    ./bin/dev-upgrade --skills-only --skip-pull --no-doctor
+  test -L "${syn_home}/.local/bin/dev-init"
+  test -L "${syn_home}/.local/bin/dev-doctor"
+  test -L "${syn_home}/.local/bin/dev-upgrade"
+  test -L "${syn_home}/.agents/skills/dev-bootstrap"
+  test -r "${syn_home}/.agents/skills/ohmyrust/SKILL.md"
+  test -L "${syn_home}/.claude/skills/dev-bootstrap"
+  test -L "${syn_home}/.claude/skills/ohmyrust"
+  # Verify rust-anything sandboxed extraction leaves real/synthetic ~/.claude.json untouched (zero MCP injection)
+  test ! -e "${syn_home}/.claude.json"
+  if command -v rust-anything >/dev/null 2>&1; then
+    test -r "${syn_home}/.agents/skills/rust-anything/SKILL.md"
+    grep -q 'dev-bootstrap' "${syn_home}/.agents/skills/rust-anything/SKILL.md"
+    test -L "${syn_home}/.claude/skills/rust-anything"
+  fi
+  test ! -e "${syn_home}/.codex"
+  test ! -e "${syn_home}/.gemini"
+
+  printf '\nALL 8 TEMPLATE & CLI REGRESSION SUITES PASSED.\n'
 
 # Full pre-completion gate for this repository
 gate: doctor lint test-templates
