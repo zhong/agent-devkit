@@ -1,0 +1,79 @@
+# Canonical task entrypoint for humans and AI coding agents
+
+default:
+  @just --list
+
+doctor:
+  ohmyrust doctor --json
+
+fmt:
+  cargo fmt --all
+
+audit-fast:
+  ohmyrust audit --strict
+
+check:
+  ohmyrust audit --strict
+  cargo fmt --all -- --check
+  cargo clippy --all-targets --all-features -- -D warnings
+
+test:
+  cargo nextest run
+  cargo test --doc
+
+miri:
+  cargo +nightly miri test -p verified-core
+
+supply-chain:
+  cargo deny check
+  cargo audit
+  cargo machete
+
+# Mandatory pre-completion gate (emits tamper-evident .ohmyrust/receipt.json + cargo audit)
+gate:
+  ohmyrust gate --strict --receipt
+  cargo audit
+
+# Full Lean 4 verification on a native x86_64 Linux host (emits Receipt v3)
+verify-formal:
+  rm -f proofs/verified-core/receipt.json
+  cargo anneal verify --request proofs/verified-core/request.json --receipt-out proofs/verified-core/receipt.json
+
+# Fast Lean 4 iteration check on native x86_64 Linux (exits 3 on elaboration pass; never 0)
+verify-formal-fast:
+  cargo anneal verify --request proofs/verified-core/request.json --fast-check
+
+# Sync workspace to a remote x86_64 Linux host, run Anneal natively, and fetch Receipt v3
+# Usage: ANNEAL_SSH_HOST=user@x86-host just verify-formal-remote
+verify-formal-remote:
+  #!/usr/bin/env bash
+  set -euo pipefail
+  host="${ANNEAL_SSH_HOST:-}"
+  if [[ -z "${host}" ]]; then
+    printf 'error: set ANNEAL_SSH_HOST (e.g. ANNEAL_SSH_HOST=user@x86-host just verify-formal-remote)\n' >&2
+    exit 2
+  fi
+  default_dir=".cache/anneal-remote/$(basename -- "$(pwd)")"
+  remote_dir="${ANNEAL_REMOTE_DIR:-${default_dir}}"
+  if [[ "${remote_dir}" == "~" ]]; then
+    remote_dir="."
+  else
+    remote_dir="${remote_dir#\~/}"
+  fi
+  export RSYNC_OLD_ARGS=1
+  sq="'"
+  rep="'\\''"
+  quoted_dir="'${remote_dir//${sq}/${rep}}'"
+  rm -f proofs/verified-core/receipt.json
+  ssh "${host}" "mkdir -p ${quoted_dir}/crates/verified-core ${quoted_dir}/crates/app ${quoted_dir}/proofs/verified-core"
+  rsync -az Cargo.toml "${host}:${quoted_dir}/Cargo.toml"
+  rsync -az --delete crates/verified-core/ "${host}:${quoted_dir}/crates/verified-core/"
+  rsync -az --delete crates/app/ "${host}:${quoted_dir}/crates/app/"
+  rsync -az --delete --exclude 'receipt.json' --exclude 'artifacts' proofs/verified-core/ "${host}:${quoted_dir}/proofs/verified-core/"
+  rc=0
+  ssh "${host}" "export PATH=\"\$HOME/.cargo/bin:\$PATH\"; cd ${quoted_dir} && rm -f proofs/verified-core/receipt.json && cargo anneal verify --request proofs/verified-core/request.json --receipt-out proofs/verified-core/receipt.json" || rc=$?
+  rsync -az "${host}:${quoted_dir}/proofs/verified-core/receipt.json" proofs/verified-core/receipt.json 2>/dev/null || true
+  exit "${rc}"
+
+clean-target:
+  ohmyrust clean --apply

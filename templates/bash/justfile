@@ -1,0 +1,26 @@
+# Canonical task entrypoint for Bash script projects
+
+default:
+  @just --list
+
+fmt:
+  shfmt -i 2 -ci -bn -w scripts
+
+check:
+  #!/usr/bin/env bash
+  set -euo pipefail
+  command -v shfmt >/dev/null
+  command -v shellcheck >/dev/null
+  discovered="$(shfmt -f scripts)"
+  files=()
+  while IFS= read -r f; do
+    [[ -n "${f}" ]] && files+=("${f}")
+  done <<<"${discovered}"
+  if [[ "${#files[@]}" -eq 0 ]]; then
+    printf 'error: no shell scripts found under scripts/\n' >&2
+    exit 1
+  fi
+  shfmt -i 2 -ci -bn -d "${files[@]}"
+  shellcheck -x "${files[@]}"
+
+gate: check

@@ -1,0 +1,292 @@
+#!/usr/bin/env python3
+# pyright: strict
+"""Full-stack host toolchain, LSP plugin, and agent skill health checker."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import cast
+
+SKILLS = ("ohmyrust", "rust-anything", "dev-bootstrap")
+CLAUDE_LSPS = ("rust-analyzer-lsp", "gopls-lsp", "pyright-lsp", "typescript-lsp")
+
+
+def run_output(argv: list[str]) -> str | None:
+    try:
+        proc = subprocess.run(argv, capture_output=True, text=True, check=False)
+    except OSError:
+        return None
+    if proc.returncode != 0:
+        return None
+    return (proc.stdout or proc.stderr).strip()
+
+
+class Doctor:
+    def __init__(self) -> None:
+        self.missing = 0
+
+    def ok(self, label: str, detail: str) -> None:
+        print(f"  [OK]   {label:<32} {detail}")
+
+    def warn(self, label: str, detail: str) -> None:
+        print(f"  [WARN] {label:<32} {detail}")
+
+    def miss(self, label: str, detail: str) -> None:
+        print(f"  [MISS] {label:<32} {detail}")
+        self.missing += 1
+
+    def check_cmd(self, label: str, cmd: str) -> None:
+        found = shutil.which(cmd)
+        if found is not None:
+            self.ok(label, found)
+        else:
+            self.miss(label, "(not found in PATH)")
+
+
+def check_major_version(
+    doc: Doctor,
+    label: str,
+    argv: list[str],
+    pattern: str,
+    min_major: int,
+    note: str,
+) -> None:
+    out = run_output(argv) or ""
+    match = re.search(pattern, out)
+    if match is not None and int(match.group(1).split(".")[0]) >= min_major:
+        doc.ok(label, f"v{match.group(1)} ({note})")
+    else:
+        got = match.group(1) if match is not None else "<unknown>"
+        doc.miss(label, f"got {got} (need >= v{min_major})")
+
+
+def check_claude_lsps(doc: Doctor, home: Path) -> None:
+    print("\n=== Claude Code Official LSP Plugins ===")
+    settings_path = home / ".claude" / "settings.json"
+    if not settings_path.is_file():
+        doc.warn("Claude LSP check", f"skipped ({settings_path} not found)")
+        return
+
+    try:
+        raw: object = json.loads(settings_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        doc.miss("Claude settings.json", f"unreadable ({exc})")
+        return
+
+    enabled_plugins: dict[str, object] = {}
+    if isinstance(raw, dict):
+        raw_dict = cast("dict[str, object]", raw)
+        plugins_obj = raw_dict.get("enabledPlugins")
+        if isinstance(plugins_obj, dict):
+            enabled_plugins = cast("dict[str, object]", plugins_obj)
+
+    for lsp in CLAUDE_LSPS:
+        key = f"{lsp}@claude-plugins-official"
+        if enabled_plugins.get(key) is True:
+            doc.ok(lsp, "enabled")
+        else:
+            doc.miss(lsp, f"disabled in {settings_path}")
+
+
+def check_skills(doc: Doctor, home: Path) -> None:
+    print("\n=== Global Skills Reachability ===")
+    canonical_root = home / ".agents" / "skills"
+    skill_roots: list[tuple[Path, Path | None, str, str]] = [
+        (canonical_root, None, "~/.agents/skills", "canonical / pi"),
+        (
+            home / ".claude" / "skills",
+            home / ".claude",
+            "~/.claude/skills",
+            "Claude Code",
+        ),
+        (
+            home / ".codex" / "skills",
+            home / ".codex",
+            "~/.codex/skills",
+            "Codex",
+        ),
+        (
+            home / ".gemini" / "config" / "skills",
+            home / ".gemini",
+            "~/.gemini/config/skills",
+            "Antigravity",
+        ),
+    ]
+    for root, client_home, display, client in skill_roots:
+        if client_home is not None and not client_home.exists():
+            doc.warn(display, f"skipped ({client} not installed)")
+            continue
+
+        missing_skills = [
+            skill
+            for skill in SKILLS
+            if not os.access(root / skill / "SKILL.md", os.R_OK)
+        ]
+        if missing_skills:
+            doc.miss(display, f"missing {', '.join(missing_skills)} ({client})")
+            continue
+
+        drifted: list[str] = []
+        if root != canonical_root:
+            for skill in SKILLS:
+                try:
+                    if (root / skill).resolve() != (canonical_root / skill).resolve():
+                        drifted.append(skill)
+                except (OSError, RuntimeError):
+                    drifted.append(skill)
+        if drifted:
+            doc.warn(
+                display,
+                f"drifted copy {', '.join(drifted)} (re-symlink to ~/.agents/skills)",
+            )
+        else:
+            doc.ok(display, f"{len(SKILLS)}/{len(SKILLS)} skills readable ({client})")
+
+    pi_skills = home / ".pi" / "agent" / "skills"
+    dups = [
+        skill
+        for skill in SKILLS
+        if (pi_skills / skill).exists() or (pi_skills / skill).is_symlink()
+    ]
+    if dups:
+        doc.warn(
+            "~/.pi/agent/skills",
+            f"duplicate {', '.join(dups)} (pi already reads ~/.agents/skills)",
+        )
+
+
+def main() -> int:
+    home = Path.home()
+    doc = Doctor()
+
+    print("=== Core & Entrypoints ===")
+    for cmd in ("just", "dev-init", "dev-doctor", "rg", "jq", "pkg-config"):
+        doc.check_cmd(cmd, cmd)
+
+    print("\n=== Rust ===")
+    for cmd in (
+        "rustup",
+        "rustc",
+        "cargo",
+        "rust-analyzer",
+        "ohmyrust",
+        "rust-anything",
+        "cargo-nextest",
+        "cargo-deny",
+        "cargo-machete",
+        "cargo-audit",
+        "cargo-gc",
+    ):
+        doc.check_cmd(cmd, cmd)
+
+    cargo_home = Path(os.environ.get("CARGO_HOME") or (home / ".cargo"))
+    expected_rustc = str(cargo_home / "bin" / "rustc")
+    actual_rustc = shutil.which("rustc")
+    if actual_rustc == expected_rustc:
+        doc.ok("rustc PATH priority", f"rustup ({cargo_home}/bin) active")
+    else:
+        doc.miss(
+            "rustc PATH priority",
+            f"expected {expected_rustc}, got {actual_rustc or '<none>'}",
+        )
+
+    wrapper = os.environ.get("RUSTC_WRAPPER", "")
+    if not wrapper:
+        doc.ok("RUSTC_WRAPPER hygiene", "clean (unset)")
+    else:
+        doc.warn("RUSTC_WRAPPER hygiene", f"set to {wrapper} (verify no stacking)")
+
+    installed = (
+        run_output(
+            ["rustup", "component", "list", "--toolchain", "stable", "--installed"]
+        )
+        or ""
+    ).splitlines()
+    if any(c.startswith("clippy") for c in installed) and any(
+        c.startswith("rustfmt") for c in installed
+    ):
+        doc.ok("stable clippy + rustfmt", "installed")
+    else:
+        doc.miss("stable clippy + rustfmt", "missing clippy or rustfmt on stable")
+
+    miri_ver = run_output(["cargo", "+nightly", "miri", "--version"])
+    if miri_ver is not None:
+        doc.ok("nightly + miri", miri_ver)
+    else:
+        doc.miss(
+            "nightly + miri",
+            "(run: rustup toolchain install nightly --component miri,rust-src)",
+        )
+
+    print("\n=== Go ===")
+    for cmd in ("go", "gopls", "golangci-lint", "govulncheck"):
+        doc.check_cmd(cmd, cmd)
+    check_major_version(
+        doc,
+        "golangci-lint version",
+        ["golangci-lint", "--version"],
+        r"version v?([0-9]+\.[0-9]+(?:\.[0-9]+)?)",
+        2,
+        ">= v2 required for .golangci.yml v2",
+    )
+
+    print("\n=== Python ===")
+    for cmd in ("uv", "ruff", "pyright", "pyright-langserver"):
+        doc.check_cmd(cmd, cmd)
+
+    print("\n=== Bash ===")
+    for cmd in ("shellcheck", "shfmt"):
+        doc.check_cmd(cmd, cmd)
+
+    print("\n=== TypeScript ===")
+    for cmd in ("node", "pnpm", "tsc", "typescript-language-server", "biome"):
+        doc.check_cmd(cmd, cmd)
+    check_major_version(
+        doc,
+        "biome version",
+        ["biome", "--version"],
+        r"Version:\s*([0-9]+\.[0-9]+(?:\.[0-9]+)?)",
+        2,
+        ">= v2 required for biome.json v2",
+    )
+
+    node_ver = run_output(["node", "--version"]) or ""
+    node_match = re.match(r"^v([0-9]+)\.([0-9]+)", node_ver)
+    if node_match is not None:
+        major, minor = int(node_match.group(1)), int(node_match.group(2))
+        node_ok = (
+            major >= 24 or (major == 23 and minor >= 6) or (major == 22 and minor >= 18)
+        )
+    else:
+        node_ok = False
+    if node_ok:
+        doc.ok(
+            "node version", f"{node_ver} (>= 22.18 / 23.6 / 24 for flagless TS tests)"
+        )
+    else:
+        doc.miss(
+            "node version",
+            f"got {node_ver or '<none>'} (need >= v22.18 / v23.6 / v24+)",
+        )
+
+    check_claude_lsps(doc, home)
+    check_skills(doc, home)
+
+    if doc.missing > 0:
+        print(f"\nFAIL: {doc.missing} required check(s) failed.", file=sys.stderr)
+        return 1
+
+    print(
+        "\nPASS: all full-stack correctness tools, LSPs, and agent skills are healthy."
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

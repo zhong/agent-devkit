@@ -1,0 +1,13 @@
+[package]
+name = "verified-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Zero-dependency scalar kernel verified with google/anneal (Lean 4) and Miri."
+
+# Intentionally keep [dependencies] empty so google/anneal can verify this crate hermetically.
+[dependencies]
+
+[lints]
+workspace = true

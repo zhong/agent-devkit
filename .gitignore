@@ -1,0 +1,13 @@
+.DS_Store
+.ruff_cache/
+__pycache__/
+/templates/rust/target
+/templates/rust/Cargo.lock
+/templates/rust/.ohmyrust/receipt.json
+/templates/rust-formal/target
+/templates/rust-formal/Cargo.lock
+/templates/rust-formal/.ohmyrust/receipt.json
+/templates/rust-formal/proofs/**/receipt.json
+/templates/rust-formal/proofs/**/artifacts
+/templates/python/.venv
+/templates/typescript/node_modules

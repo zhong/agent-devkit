@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="42%" r="65%">
+      <stop offset="0%" stop-color="#1A2438"/>
+      <stop offset="65%" stop-color="#0E1525"/>
+      <stop offset="100%" stop-color="#080D18"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#475569" stop-opacity="0.7"/>
+      <stop offset="50%" stop-color="#1E293B" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#334155" stop-opacity="0.65"/>
+    </linearGradient>
+    <linearGradient id="metalLight" x1="15%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" stop-color="#94A3B8"/>
+      <stop offset="45%" stop-color="#475569"/>
+      <stop offset="100%" stop-color="#1E293B"/>
+    </linearGradient>
+    <linearGradient id="metalDark" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#475569"/>
+      <stop offset="100%" stop-color="#1E293B"/>
+    </linearGradient>
+    <linearGradient id="metalBase" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#3B485E"/>
+      <stop offset="100%" stop-color="#1C2536"/>
+    </linearGradient>
+    <linearGradient id="edgeHighlight" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#E2E8F0" stop-opacity="0.85"/>
+      <stop offset="100%" stop-color="#64748B" stop-opacity="0.25"/>
+    </linearGradient>
+    <linearGradient id="spark" x1="20%" y1="10%" x2="80%" y2="90%">
+      <stop offset="0%" stop-color="#34D399"/>
+      <stop offset="52%" stop-color="#10B981"/>
+      <stop offset="100%" stop-color="#22D3EE"/>
+    </linearGradient>
+    <radialGradient id="sparkGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#22D3EE" stop-opacity="0.42"/>
+      <stop offset="55%" stop-color="#10B981" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#10B981" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- Obsidian rounded-square badge -->
+  <rect x="16" y="16" width="480" height="480" rx="108" fill="url(#bg)" stroke="url(#rim)" stroke-width="3"/>
+
+  <!-- Ambient core glow -->
+  <circle cx="256" cy="262" r="108" fill="url(#sparkGlow)"/>
+
+  <!-- Left forged wing facet -->
+  <polygon points="122,184 218,128 164,218 122,270" fill="url(#metalDark)" stroke="#64748B" stroke-opacity="0.35" stroke-width="2" stroke-linejoin="round"/>
+  <polygon points="122,184 218,128 164,218" fill="#64748B" fill-opacity="0.24"/>
+
+  <!-- Right forged wing facet -->
+  <polygon points="390,184 294,128 348,218 390,270" fill="url(#metalDark)" stroke="#64748B" stroke-opacity="0.35" stroke-width="2" stroke-linejoin="round"/>
+  <polygon points="390,184 294,128 348,218" fill="#94A3B8" fill-opacity="0.18"/>
+
+  <!-- Central forged A-prism upper shell -->
+  <polygon points="256,98 358,262 320,262 256,158 192,262 154,262" fill="url(#metalLight)" stroke="url(#edgeHighlight)" stroke-width="2.5" stroke-linejoin="round"/>
+  <!-- Left bevel specular highlight -->
+  <polygon points="256,98 154,262 192,262 256,158" fill="#CBD5E1" fill-opacity="0.18"/>
+
+  <!-- Forged anvil lower base (left & right locked facets) -->
+  <polygon points="122,334 154,262 216,296 256,368 256,412" fill="url(#metalBase)" stroke="#64748B" stroke-opacity="0.4" stroke-width="2" stroke-linejoin="round"/>
+  <polygon points="390,334 358,262 296,296 256,368 256,412" fill="url(#metalDark)" stroke="#64748B" stroke-opacity="0.35" stroke-width="2" stroke-linejoin="round"/>
+  <!-- Subtle top lip reflection on anvil base -->
+  <polyline points="154,262 216,296 256,368 296,296 358,262" stroke="#94A3B8" stroke-opacity="0.45" stroke-width="2" fill="none" stroke-linejoin="round"/>
+
+  <!-- Deep inner chamber -->
+  <polygon points="256,166 328,262 256,356 184,262" fill="#070C16" fill-opacity="0.72"/>
+
+  <!-- Luminous emerald-to-cyan 4-point AI spark -->
+  <path d="M256 204 L274 244 L314 262 L274 280 L256 320 L238 280 L198 262 L238 244 Z" fill="url(#spark)"/>
+  <path d="M256 218 L266 252 L300 262 L266 272 L256 306 L246 272 L212 262 L246 252 Z" fill="#ECFDF5" fill-opacity="0.22"/>
+</svg>

@@ -1,0 +1,7 @@
+{
+  "ci": "github",
+  "linker": null,
+  "lints": "beautiful-rust",
+  "updated_at": "2026-12-10T00:34:35Z",
+  "workspace": true
+}

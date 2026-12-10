@@ -1,0 +1,5 @@
+/target
+/.ohmyrust/receipt.json
+/proofs/**/receipt.json
+/proofs/**/artifacts
+.DS_Store

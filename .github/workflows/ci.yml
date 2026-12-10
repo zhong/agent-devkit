@@ -1,0 +1,105 @@
+name: Agent DevKit CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  OHMYRUST_VERSION: 0.4.1
+  GOLANGCI_LINT_VERSION: v2.16.0
+  ANNEAL_VERSION: 0.2.0-alpha.17
+
+jobs:
+  lint-kit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: |
+          uv tool install ruff
+          uv tool install pyright
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends shellcheck shfmt
+      - name: Lint Python CLIs (Python 3.9 strict) and Bash template
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          ruff format --check bin/dev-init bin/dev-doctor
+          ruff check --target-version py39 --select E,F,W,I,B,UP,SIM,RUF bin/dev-init bin/dev-doctor
+          pyright --pythonversion 3.9 bin/dev-init bin/dev-doctor
+          uv run --python 3.9 python -m py_compile bin/dev-init bin/dev-doctor
+          uv run --python 3.9 python ./bin/dev-init list >/dev/null
+          shfmt -i 2 -ci -bn -d templates/bash/scripts/example.sh
+          shellcheck -x templates/bash/scripts/example.sh
+
+  multi-language-templates:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: extractions/setup-just@v2
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: miri, rust-src
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest,cargo-deny,cargo-machete,cargo-audit
+      - run: cargo install --locked "ohmyrust@${OHMYRUST_VERSION}"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "stable"
+      - run: |
+          curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/HEAD/install.sh \
+            | sh -s -- -b "$(go env GOPATH)/bin" "${GOLANGCI_LINT_VERSION}"
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+      - uses: astral-sh/setup-uv@v5
+      - run: uv tool install ruff && uv tool install pyright
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: |
+          npm install -g pnpm typescript @biomejs/biome
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends shellcheck shfmt
+      - name: Run full template & CLI regression suite
+        run: |
+          export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$(go env GOPATH)/bin:$PATH"
+          just test-templates
+
+  rust-formal-anneal:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: miri, rust-src
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest,cargo-deny,cargo-machete,cargo-audit
+      - run: cargo install --locked "ohmyrust@${OHMYRUST_VERSION}"
+      - name: Scaffold and verify rust-formal gate + Miri
+        run: |
+          ./bin/dev-init rust-formal /tmp/formal-ci --name formal-ci
+          ohmyrust gate --cwd /tmp/formal-ci --strict --receipt
+          cargo audit --file /tmp/formal-ci/Cargo.lock
+          cargo +nightly miri test --manifest-path /tmp/formal-ci/Cargo.toml -p verified-core
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/cargo-anneal
+            ~/.cache/anneal
+          key: anneal-linux-x86_64-${{ env.ANNEAL_VERSION }}
+      - name: Verify Lean 4 proof with google/anneal
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap
+          if ! command -v cargo-anneal >/dev/null 2>&1; then
+            cargo install --locked "cargo-anneal@${ANNEAL_VERSION}"
+          fi
+          cargo anneal setup --clear-old < /dev/null
+          cd /tmp/formal-ci
+          cargo anneal verify \
+            --request proofs/verified-core/request.json \
+            --receipt-out /tmp/anneal-receipt.json

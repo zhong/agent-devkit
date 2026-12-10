@@ -1,0 +1,20 @@
+# Canonical task entrypoint for humans and AI coding agents
+
+default:
+  @just --list
+
+fmt:
+  golangci-lint fmt ./...
+
+check:
+  golangci-lint fmt -d ./...
+  go vet ./...
+  golangci-lint run ./...
+
+test:
+  go test -race -count=1 ./...
+
+vuln:
+  govulncheck ./...
+
+gate: check test vuln

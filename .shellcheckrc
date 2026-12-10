@@ -1,0 +1,2 @@
+# Enforce strict POSIX/Bash hygiene across all shell scripts without overriding #!/bin/sh shebangs
+enable=all

@@ -1,0 +1,58 @@
+name: Rust CI & Formal Verification
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  OHMYRUST_VERSION: 0.4.1
+  ANNEAL_VERSION: 0.2.0-alpha.17
+
+jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest,cargo-deny,cargo-machete,cargo-audit
+      - run: cargo install --locked "ohmyrust@${OHMYRUST_VERSION}"
+      - run: ohmyrust gate --strict --receipt
+      - run: cargo audit
+
+  miri:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: miri, rust-src
+      - run: cargo +nightly miri test -p verified-core
+
+  verify-formal:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/cargo-anneal
+            ~/.cache/anneal
+          key: anneal-linux-x86_64-${{ env.ANNEAL_VERSION }}
+      - run: |
+          if ! command -v cargo-anneal >/dev/null 2>&1; then
+            cargo install --locked "cargo-anneal@${ANNEAL_VERSION}"
+          fi
+          cargo anneal setup --clear-old < /dev/null
+      - run: |
+          cargo anneal verify \
+            --request proofs/verified-core/request.json \
+            --receipt-out proofs/verified-core/receipt.json

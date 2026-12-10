@@ -1,0 +1,20 @@
+# Canonical task entrypoint for humans and AI coding agents
+
+default:
+  @just --list
+
+install:
+  pnpm install
+
+fmt:
+  biome check --write .
+
+check:
+  @test -d node_modules || pnpm install
+  biome check --error-on-warnings .
+  tsc --noEmit
+
+test:
+  node --test 'src/**/*.test.ts'
+
+gate: check test

@@ -1,0 +1,278 @@
+#!/usr/bin/env python3
+# pyright: strict
+"""Deterministic project scaffolder for Agent DevKit."""
+
+from __future__ import annotations
+
+import argparse
+import importlib.machinery
+import keyword
+import os
+import re
+import shutil
+import sys
+from pathlib import Path
+from typing import NoReturn
+
+KIT_ROOT = Path(__file__).resolve().parent.parent
+TEMPLATES_DIR = KIT_ROOT / "templates"
+
+TEMPLATES: dict[str, str] = {
+    "rust": "Single-crate Rust CLI + ohmyrust strict gate",
+    "rust-formal": "Rust Workspace (verified-core + app) + Miri + google/anneal",
+    "go": "Go service + golangci-lint v2 + go test -race + govulncheck",
+    "python": "Python + uv + ruff + strict pyright (.venv) + pytest",
+    "typescript": "TypeScript + Biome v2 + strict tsc + node --test",
+    "bash": "Bash scripts + shfmt + shellcheck + set -euo pipefail",
+}
+ALIASES: dict[str, str] = {"ts": "typescript"}
+RUST_TEMPLATES: frozenset[str] = frozenset({"rust", "rust-formal"})
+EXTRA_PYTHON_STDLIB: frozenset[str] = frozenset(
+    {
+        "annotationlib",
+        "compression",
+        "idlelib",
+        "msvcrt",
+        "nt",
+        "ossaudiodev",
+        "spwd",
+        "tomllib",
+        "winreg",
+        "winsound",
+    }
+)
+PYTHON_TEMPLATE_DEPS: frozenset[str] = frozenset(
+    {"hatchling", "iniconfig", "packaging", "pluggy", "pygments", "pytest"}
+)
+RUST_KEYWORDS: frozenset[str] = frozenset(
+    {
+        "abstract",
+        "as",
+        "async",
+        "await",
+        "become",
+        "box",
+        "break",
+        "const",
+        "continue",
+        "crate",
+        "do",
+        "dyn",
+        "else",
+        "enum",
+        "extern",
+        "false",
+        "final",
+        "fn",
+        "for",
+        "gen",
+        "if",
+        "impl",
+        "in",
+        "let",
+        "loop",
+        "macro",
+        "match",
+        "mod",
+        "move",
+        "mut",
+        "override",
+        "priv",
+        "pub",
+        "ref",
+        "return",
+        "self",
+        "static",
+        "struct",
+        "super",
+        "trait",
+        "true",
+        "try",
+        "type",
+        "typeof",
+        "unsafe",
+        "unsized",
+        "use",
+        "virtual",
+        "where",
+        "while",
+        "yield",
+    }
+)
+
+
+def die(message: str, code: int = 2) -> NoReturn:
+    print(f"error: {message}", file=sys.stderr)
+    sys.exit(code)
+
+
+def is_python_stdlib_name(name: str) -> bool:
+    if name in sys.builtin_module_names or name in EXTRA_PYTHON_STDLIB:
+        return True
+    stdlib_dir = Path(os.__file__).resolve().parent
+    return (
+        importlib.machinery.PathFinder.find_spec(
+            name, [str(stdlib_dir), str(stdlib_dir / "lib-dynload")]
+        )
+        is not None
+    )
+
+
+def sanitize_slug(raw: str, *, allow_leading_digit: bool) -> str:
+    slug = re.sub(r"[^a-z0-9-]+", "-", raw.lower()).strip("-")
+    if not slug:
+        slug = "app"
+    if not allow_leading_digit and slug[0].isdigit():
+        slug = f"app-{slug}"
+    return slug
+
+
+def sanitize_py_pkg(slug: str) -> str:
+    pkg = re.sub(r"[^a-z0-9_]+", "_", slug.replace("-", "_")).strip("_")
+    if not pkg:
+        pkg = "app"
+    if pkg[0].isdigit():
+        pkg = f"pkg_{pkg}"
+    if (
+        keyword.iskeyword(pkg)
+        or pkg in PYTHON_TEMPLATE_DEPS
+        or pkg == "tests"
+        or is_python_stdlib_name(pkg)
+    ):
+        pkg = f"{pkg}_"
+    return pkg
+
+
+def apply_replacements(text: str, replacements: dict[str, str]) -> str:
+    for placeholder, value in replacements.items():
+        text = text.replace(placeholder, value)
+    return text
+
+
+def render_template(src_dir: Path, dst_dir: Path, replacements: dict[str, str]) -> None:
+    if dst_dir == KIT_ROOT or KIT_ROOT in dst_dir.parents:
+        die(f"target directory cannot be inside the kit repository: {KIT_ROOT}")
+
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    for src_path in sorted(src_dir.rglob("*")):
+        if src_path.name == ".DS_Store":
+            continue
+        rel_parts = [
+            apply_replacements(part, replacements)
+            for part in src_path.relative_to(src_dir).parts
+        ]
+        dst_path = dst_dir.joinpath(*rel_parts)
+        if src_path.is_dir():
+            dst_path.mkdir(parents=True, exist_ok=True)
+            continue
+
+        dst_path.parent.mkdir(parents=True, exist_ok=True)
+        raw = src_path.read_bytes()
+        try:
+            rendered = apply_replacements(raw.decode("utf-8"), replacements)
+        except UnicodeDecodeError:
+            dst_path.write_bytes(raw)
+        else:
+            dst_path.write_text(rendered, encoding="utf-8")
+
+        shutil.copymode(src_path, dst_path)
+        if dst_path.suffix == ".sh":
+            dst_path.chmod(dst_path.stat().st_mode | 0o111)
+
+
+def cmd_list() -> int:
+    print("Available templates:")
+    for name, desc in TEMPLATES.items():
+        label = f"{name} (ts)" if name == "typescript" else name
+        print(f"  {label:<16} {desc}")
+    return 0
+
+
+def cmd_scaffold(template: str, target_arg: str, custom_name: str | None) -> int:
+    if not target_arg.strip():
+        die("target directory cannot be empty")
+
+    src_dir = TEMPLATES_DIR / template
+    if not src_dir.is_dir():
+        die(f"template directory missing: {src_dir}", code=1)
+
+    raw_target = Path(os.path.abspath(os.path.expanduser(target_arg)))
+    default_name = raw_target.name
+    try:
+        target = raw_target.resolve()
+    except (OSError, RuntimeError) as exc:
+        die(f"invalid target path '{target_arg}': {exc}")
+
+    if target.exists():
+        if not target.is_dir():
+            die(f"target exists and is not a directory: {target}")
+        if any(target.iterdir()):
+            die(
+                f"target directory is not empty: {target} "
+                "(use an empty dir, or retrofit via the dev-bootstrap skill)"
+            )
+
+    raw_name = custom_name if custom_name is not None else default_name
+    project_name = sanitize_slug(
+        raw_name, allow_leading_digit=(template not in RUST_TEMPLATES)
+    )
+    if template in RUST_TEMPLATES and project_name in RUST_KEYWORDS:
+        project_name = f"app-{project_name}"
+    if template == "rust-formal" and project_name == "verified-core":
+        project_name = "verified-core-app"
+    if template == "python" and project_name in PYTHON_TEMPLATE_DEPS:
+        project_name = f"{project_name}-app"
+    pkg_name = sanitize_py_pkg(project_name)
+
+    render_template(
+        src_dir,
+        target,
+        {"{{PROJECT_NAME}}": project_name, "{{PKG_NAME}}": pkg_name},
+    )
+
+    print(f"Created {template} project '{project_name}' at {target}")
+    if template == "python":
+        print(f"  Python package: {pkg_name}")
+    print(f"Next: cd {target} && just gate")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="dev-init",
+        description="Scaffold correctness-first projects from the kit templates.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("list", help="List available templates")
+    sub.add_parser("templates-path", help="Print absolute path to templates directory")
+
+    for name, desc in TEMPLATES.items():
+        aliases = [alias for alias, target in ALIASES.items() if target == name]
+        tpl_parser = sub.add_parser(name, aliases=aliases, help=desc)
+        tpl_parser.add_argument(
+            "target", help="Target directory (must be empty or new)"
+        )
+        tpl_parser.add_argument(
+            "--name",
+            default=None,
+            help="Override project name (defaults to target directory name)",
+        )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    command = str(args.command)
+    if command == "list":
+        return cmd_list()
+    if command == "templates-path":
+        print(TEMPLATES_DIR)
+        return 0
+    template = ALIASES.get(command, command)
+    target_arg = str(args.target)
+    custom_name: str | None = str(args.name) if args.name is not None else None
+    return cmd_scaffold(template, target_arg, custom_name)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

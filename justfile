@@ -1,0 +1,164 @@
+# Agent DevKit — Root Task Entrypoint
+
+default:
+  @just --list
+
+# Audit host full-stack correctness tools, LSP plugins, PATH priority, and active agent skills
+doctor:
+  ./bin/dev-doctor
+
+# Format kit Python CLIs and shell template
+fmt:
+  ruff format bin/dev-init bin/dev-doctor
+  shfmt -i 2 -ci -bn -w templates/bash/scripts/example.sh
+
+# Strictly lint & typecheck kit CLIs (Python 3.9 strict) and shell template
+lint:
+  ruff format --check bin/dev-init bin/dev-doctor
+  ruff check --target-version py39 --select E,F,W,I,B,UP,SIM,RUF bin/dev-init bin/dev-doctor
+  pyright --pythonversion 3.9 bin/dev-init bin/dev-doctor
+  shfmt -i 2 -ci -bn -d templates/bash/scripts/example.sh
+  shellcheck -x templates/bash/scripts/example.sh
+
+# End-to-end smoke & regression tests for all 6 templates and CLI guardrails
+test-templates:
+  #!/usr/bin/env bash
+  set -euo pipefail
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "${tmp}"' EXIT
+  kit_root="$(pwd -P)"
+
+  printf '\n=== [1/7] bash (recursive + extensionless shebang + empty scripts/ + fail-closed) ===\n'
+  ./bin/dev-init bash "${tmp}/demo-sh"
+  mkdir -p "${tmp}/demo-sh/scripts/sub"
+  printf '#!/usr/bin/env bash\nset -euo pipefail\nprintf "ok\\n"\n' >"${tmp}/demo-sh/scripts/sub/helper.sh"
+  (cd "${tmp}/demo-sh" && just gate)
+  # Extensionless shebang script with unquoted expansion must be caught by shellcheck
+  printf '#!/usr/bin/env bash\nset -euo pipefail\necho $UNQUOTED\n' >"${tmp}/demo-sh/scripts/deploy"
+  if (cd "${tmp}/demo-sh" && just gate >/dev/null 2>&1); then
+    printf 'FAIL: bash just gate missed shellcheck on extensionless scripts/deploy\n' >&2
+    exit 1
+  fi
+  rm -f "${tmp}/demo-sh/scripts/deploy"
+  # Empty scripts/ directory must fail closed
+  rm -rf "${tmp}/demo-sh/scripts" && mkdir -p "${tmp}/demo-sh/scripts"
+  if (cd "${tmp}/demo-sh" && just gate >/dev/null 2>&1); then
+    printf 'FAIL: bash just gate returned 0 on empty scripts/\n' >&2
+    exit 1
+  fi
+  # Restore a valid script, then verify missing shfmt/shellcheck fails closed even on Ubuntu CI
+  printf '#!/usr/bin/env bash\nset -euo pipefail\nprintf "ok\\n"\n' >"${tmp}/demo-sh/scripts/ok.sh"
+  mkdir -p "${tmp}/no-lint-bin"
+  ln -s "$(command -v bash)" "${tmp}/no-lint-bin/bash"
+  if (cd "${tmp}/demo-sh" && env PATH="${tmp}/no-lint-bin" "$(command -v just)" gate >/dev/null 2>&1); then
+    printf 'FAIL: bash just gate returned 0 when shfmt/shellcheck were missing from PATH\n' >&2
+    exit 1
+  fi
+
+  printf '\n=== [2/7] go (fmt + check + race + vuln) ===\n'
+  ./bin/dev-init go "${tmp}/demo-go"
+  (cd "${tmp}/demo-go" && just fmt && just gate)
+
+  printf '\n=== [3/7] python (digit prefix + keyword + stdlib collision + pytest collision) ===\n'
+  ./bin/dev-init python "${tmp}/2026-demo-py"
+  test -d "${tmp}/2026-demo-py/src/pkg_2026_demo_py"
+  (cd "${tmp}/2026-demo-py" && just gate)
+  ./bin/dev-init python "${tmp}/async"
+  test -d "${tmp}/async/src/async_"
+  (cd "${tmp}/async" && just gate)
+  ./bin/dev-init python "${tmp}/http"
+  test -d "${tmp}/http/src/http_"
+  (cd "${tmp}/http" && just gate)
+  ./bin/dev-init python "${tmp}/pytest"
+  test -d "${tmp}/pytest/src/pytest_app"
+  (cd "${tmp}/pytest" && just gate)
+  ./bin/dev-init python "${tmp}/tomllib"
+  test -d "${tmp}/tomllib/src/tomllib_"
+  (cd "${tmp}/tomllib" && just gate)
+  ./bin/dev-init python "${tmp}/pluggy"
+  test -d "${tmp}/pluggy/src/pluggy_app"
+  (cd "${tmp}/pluggy" && just gate)
+
+  printf '\n=== [4/7] typescript (nested test + negative Biome check) ===\n'
+  ./bin/dev-init ts "${tmp}/demo-ts"
+  mkdir -p "${tmp}/demo-ts/src/nested"
+  cat >"${tmp}/demo-ts/src/nested/sub.test.ts" <<'EOF'
+  import assert from "node:assert/strict";
+  import test from "node:test";
+  import { safeDiv } from "../index.ts";
+
+  test("nested test runs via recursive glob", () => {
+    assert.deepEqual(safeDiv(10, 2), { ok: true, value: 5 });
+  });
+  EOF
+  (cd "${tmp}/demo-ts" && just gate)
+  cat >"${tmp}/demo-ts/src/bad.ts" <<'EOF'
+  async function work(): Promise<void> {}
+  export function bad(x: any): void {
+    work();
+    console.log(x);
+  }
+  EOF
+  if (cd "${tmp}/demo-ts" && biome check --error-on-warnings . >/dev/null 2>&1); then
+    printf 'FAIL: biome failed to reject explicit any / floating promise\n' >&2
+    exit 1
+  fi
+  rm -f "${tmp}/demo-ts/src/bad.ts"
+
+  printf '\n=== [5/7] rust (custom --name + digit prefix + keyword + cargo audit) ===\n'
+  ./bin/dev-init rust "${tmp}/demo-rs-dir" --name custom-cli
+  (cd "${tmp}/demo-rs-dir" && grep -q '^name = "custom-cli"' Cargo.toml && just gate)
+  ./bin/dev-init rust "${tmp}/2026-cli"
+  (cd "${tmp}/2026-cli" && grep -q '^name = "app-2026-cli"' Cargo.toml && just gate)
+  ./bin/dev-init rust "${tmp}/self"
+  (cd "${tmp}/self" && grep -q '^name = "app-self"' Cargo.toml && just gate)
+
+  printf '\n=== [6/7] rust-formal (custom --name + gate with audit + miri) ===\n'
+  ./bin/dev-init rust-formal "${tmp}/demo-rs-formal" --name formal-app
+  (cd "${tmp}/demo-rs-formal" && grep -q '^name = "formal-app"' crates/app/Cargo.toml && just gate && just miri)
+
+  printf '\n=== [7/7] dev-init CLI guardrails (".", symlink name, empty, loop, kit-dir, bad args) ===\n'
+  ./bin/dev-init list >/dev/null
+  test "$(./bin/dev-init templates-path)" = "${kit_root}/templates"
+  mkdir -p "${tmp}/inplace-go"
+  (cd "${tmp}/inplace-go" && "${kit_root}/bin/dev-init" go . && just gate)
+  # Symlinked directory keeps the symlink's basename, not the target's basename
+  mkdir -p "${tmp}/vol_12345"
+  ln -s "${tmp}/vol_12345" "${tmp}/my-nice-service"
+  ./bin/dev-init go "${tmp}/my-nice-service"
+  grep -q '^module my-nice-service$' "${tmp}/vol_12345/go.mod"
+  # Reject non-empty directory, empty string target, symlink loop, kit repo target, bad template/flag
+  if ./bin/dev-init go "${tmp}/inplace-go" 2>/dev/null; then
+    printf 'FAIL: dev-init overwrote non-empty directory\n' >&2
+    exit 1
+  fi
+  if ./bin/dev-init bash "" 2>/dev/null; then
+    printf 'FAIL: dev-init accepted empty target string\n' >&2
+    exit 1
+  fi
+  ln -s "${tmp}/loop-b" "${tmp}/loop-a"
+  ln -s "${tmp}/loop-a" "${tmp}/loop-b"
+  if ./bin/dev-init bash "${tmp}/loop-a" 2>/dev/null; then
+    printf 'FAIL: dev-init accepted symlink loop\n' >&2
+    exit 1
+  fi
+  if ./bin/dev-init bash "${kit_root}/templates/polluted" 2>/dev/null; then
+    printf 'FAIL: dev-init allowed scaffolding inside kit repository\n' >&2
+    exit 1
+  fi
+  test ! -e "${kit_root}/templates/polluted"
+  if ./bin/dev-init nonexistent "${tmp}/never-created/sub" 2>/dev/null; then
+    printf 'FAIL: unknown template should fail\n' >&2
+    exit 1
+  fi
+  test ! -e "${tmp}/never-created"
+  if ./bin/dev-init go "${tmp}/bad-flag" --unknown 2>/dev/null; then
+    printf 'FAIL: unknown flag should fail\n' >&2
+    exit 1
+  fi
+  test ! -e "${tmp}/bad-flag"
+
+  printf '\nALL 7 TEMPLATE & CLI REGRESSION SUITES PASSED.\n'
+
+# Full pre-completion gate for this repository
+gate: doctor lint test-templates

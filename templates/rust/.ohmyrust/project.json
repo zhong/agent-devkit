@@ -1,0 +1,6 @@
+{
+  "ci": "github",
+  "linker": null,
+  "lints": "beautiful-rust",
+  "workspace": false
+}

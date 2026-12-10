@@ -1,0 +1,22 @@
+# Canonical task entrypoint for humans and AI coding agents
+
+default:
+  @just --list
+
+sync:
+  uv sync
+
+fmt:
+  ruff format .
+  ruff check --fix .
+
+check:
+  @test -d .venv || uv sync
+  ruff format --check .
+  ruff check .
+  pyright
+
+test:
+  uv run pytest
+
+gate: check test

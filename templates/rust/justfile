@@ -1,0 +1,34 @@
+# Canonical task entrypoint for humans and AI coding agents
+
+default:
+  @just --list
+
+doctor:
+  ohmyrust doctor --json
+
+fmt:
+  cargo fmt --all
+
+audit-fast:
+  ohmyrust audit --strict
+
+check:
+  ohmyrust audit --strict
+  cargo fmt --all -- --check
+  cargo clippy --all-targets --all-features -- -D warnings
+
+test:
+  cargo nextest run
+
+supply-chain:
+  cargo deny check
+  cargo audit
+  cargo machete
+
+# Mandatory pre-completion gate (emits tamper-evident .ohmyrust/receipt.json + cargo audit)
+gate:
+  ohmyrust gate --strict --receipt
+  cargo audit
+
+clean-target:
+  ohmyrust clean --apply
